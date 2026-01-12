@@ -1,0 +1,69 @@
+import express from "express";
+import User from "../models/User.js";
+import CompletedTask from "../models/CompletedTask.js";
+
+const router = express.Router();
+
+// ============================
+// Create or get user
+// ============================
+router.post("/", async (req, res) => {
+  const { wallet, username } = req.body;
+  try {
+    let user = await User.findOne({ wallet });
+    if (!user) {
+      user = await User.create({ wallet, username: username || "guest" });
+    }
+    res.json(user);
+  } catch (err) {
+    console.error("POST /users error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ============================
+// Get user earnings
+// ============================
+router.get("/earnings/:wallet", async (req, res) => {
+  const { wallet } = req.params;
+  try {
+    const user = await User.findOne({ wallet });
+    if (!user) return res.json({ totalEarnings: 0 });
+
+    res.json({ totalEarnings: user.totalEarnings || 0 });
+  } catch (err) {
+    console.error("GET /earnings error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// ============================
+// Add earnings after completing a task
+// ============================
+router.post("/earn/:wallet", async (req, res) => {
+  const { wallet } = req.params;
+  const { taskId, reward } = req.body;
+
+  try {
+    const user = await User.findOne({ wallet });
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Prevent double reward
+    const already = await CompletedTask.findOne({ wallet, taskId });
+    if (already) {
+      return res.json({ message: "⚠️ Already rewarded", totalEarnings: user.totalEarnings || 0 });
+    }
+
+    user.totalEarnings = (user.totalEarnings || 0) + reward;
+    await user.save();
+
+    await CompletedTask.create({ wallet, taskId, type: "manual" });
+
+    res.json({ message: `✅ Reward added!`, totalEarnings: user.totalEarnings });
+  } catch (err) {
+    console.error("POST /earn error:", err);
+    res.status(500).json({ message: "Failed to add earnings" });
+  }
+});
+
+export default router;

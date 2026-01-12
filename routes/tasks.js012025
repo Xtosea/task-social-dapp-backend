@@ -1,0 +1,152 @@
+;// routes/tasks.js
+import express from "express";
+import Task from "../models/Task.js";
+import User from "../models/User.js";
+import CompletedTask from "../models/CompletedTask.js";
+import { TwitterApi } from "twitter-api-v2";
+import { google } from "googleapis";
+import { Telegraf } from "telegraf";
+
+const router = express.Router();
+
+/* -------------------------------
+   GET ALL TASKS
+------------------------------- */
+router.get("/", async (req, res) => {
+  try {
+    const tasks = await Task.find({});
+    res.json(tasks);
+  } catch (err) {
+    console.error("GET /tasks error:", err);
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+/* -------------------------------
+   VERIFY TASK (Twitter / YouTube / Telegram)
+------------------------------- */
+router.post("/verify/:platform", async (req, res) => {
+  const session = await CompletedTask.startSession();
+  session.startTransaction();
+
+  try {
+    const { taskId, wallet, twitterHandle, telegramId } = req.body;
+
+    const task = await Task.findById(taskId).session(session);
+    if (!task) throw new Error("Task not found");
+
+    const user = await User.findOne({ wallet }).session(session);
+    if (!user) throw new Error("User not found");
+
+    // Prevent double rewards
+    const already = await CompletedTask.findOne({ taskId, wallet }).session(session);
+    if (already) {
+      await session.abortTransaction();
+      return res.json({ message: "⚠️ Already rewarded", totalEarnings: user.totalEarnings });
+    }
+
+    // Platform-specific automatic verification
+    if (req.params.platform === "twitter") {
+      const client = new TwitterApi({
+        appKey: process.env.TWITTER_API_KEY,
+        appSecret: process.env.TWITTER_API_SECRET,
+        accessToken: user.twitterToken,
+        accessSecret: user.twitterSecret,
+      });
+
+      const userData = await client.v2.following(user.twitterId);
+      const follows = userData.data.some(
+        f => f.username.toLowerCase() === twitterHandle.toLowerCase()
+      );
+
+      if (!follows) throw new Error("User does not follow the account");
+    }
+
+    if (req.params.platform === "youtube") {
+      const oauth2Client = new google.auth.OAuth2();
+      oauth2Client.setCredentials({ access_token: user.youtubeToken });
+
+      const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+      const subRes = await youtube.subscriptions.list({
+        part: "snippet",
+        mine: true,
+        maxResults: 50,
+      });
+
+      const subscribed = subRes.data.items.some(
+        s => s.snippet.resourceId.channelId === task.url
+      );
+
+      if (!subscribed) throw new Error("User not subscribed to the channel");
+    }
+
+    if (req.params.platform === "telegram") {
+      const bot = new Telegraf(process.env.TELEGRAM_BOT_TOKEN);
+      const member = await bot.telegram.getChatMember(task.telegramChannel, telegramId);
+      if (!member || ["left", "kicked"].includes(member.status))
+        throw new Error("User has not joined the Telegram channel");
+    }
+
+    // Update user earnings OFF-CHAIN
+    user.totalEarnings += task.rewardTST;
+    user.points += task.rewardTST;
+    await user.save({ session });
+
+    // Mark task as completed
+    await CompletedTask.create([{ taskId, wallet, type: req.params.platform }], { session });
+
+    await session.commitTransaction();
+
+    res.json({
+      message: `🎉 Verified! You earned ${task.rewardTST} TST`,
+      totalEarnings: user.totalEarnings,
+    });
+
+  } catch (err) {
+    await session.abortTransaction();
+    console.error("Verify task error:", err);
+    res.status(500).json({ message: err.message || "Verification failed" });
+  } finally {
+    session.endSession();
+  }
+});
+
+/* -------------------------------
+   COMPLETE / CLAIM TASK MANUALLY
+------------------------------- */
+router.post("/complete/:taskId", async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const { wallet } = req.body;
+
+    const task = await Task.findById(taskId);
+    if (!task) return res.status(404).json({ message: "Task not found" });
+
+    const user = await User.findOne({ wallet });
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Prevent double claiming
+    const already = await CompletedTask.findOne({ taskId, wallet });
+    if (already) return res.json({ message: "⚠️ Already claimed", totalEarnings: user.totalEarnings });
+
+    // Update user earnings OFF-CHAIN
+    user.totalEarnings += task.rewardTST;
+    user.points += task.rewardTST;
+    await user.save();
+
+    // Mark task as completed
+    await CompletedTask.create({ taskId, wallet, type: "manual" });
+
+    res.json({ message: `✅ Task completed! You earned ${task.rewardTST} TST`, totalEarnings: user.totalEarnings });
+  } catch (err) {
+    console.error("Complete task error:", err);
+    res.status(500).json({ message: "Failed to complete task" });
+  }
+});
+
+export default router
+
+
+
+
+

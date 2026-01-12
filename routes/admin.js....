@@ -1,0 +1,72 @@
+import express from "express";
+import { verifyAdmin } from "../middleware/authMiddleware.js";
+import Task from "../models/Task.js";
+
+const router = express.Router();
+
+// Helper to validate required fields
+const requireFields = (body, fields) => {
+  for (let f of fields) {
+    if (!body[f]) return f;
+  }
+  return null;
+};
+
+// =========================
+// CREATE TASK (all platforms)
+// =========================
+router.post("/create/:platform", verifyAdmin, async (req, res) => {
+  try {
+    const { platform } = req.params;
+    const { title, action, rewardTST, url, username, pageId, groupLink } = req.body;
+
+    // Basic validation
+    const missingField = requireFields(req.body, ["title", "action", "rewardTST"]);
+    if (missingField) return res.status(400).json({ message: `Missing field: ${missingField}` });
+
+    let taskData = {
+      title,
+      action,
+      platform,
+      rewardTST,
+    };
+
+    // Platform-specific fields
+    switch (platform) {
+      case "twitter":
+        if (!username) return res.status(400).json({ message: "Missing Twitter handle" });
+        taskData.twitterHandle = username;
+        taskData.url = url || null;
+        break;
+      case "youtube":
+      case "tiktok":
+      case "instagram":
+        taskData.username = username || null;
+        taskData.url = url || null;
+        break;
+      case "facebook":
+        if (!pageId) return res.status(400).json({ message: "Missing Facebook Page ID" });
+        taskData.pageId = pageId;
+        taskData.url = url || null;
+        break;
+      case "telegram":
+        if (!groupLink) return res.status(400).json({ message: "Missing Telegram group link" });
+        taskData.telegramChannel = groupLink;
+        break;
+      case "link":
+        if (!url) return res.status(400).json({ message: "Missing URL" });
+        taskData.url = url;
+        break;
+      default:
+        return res.status(400).json({ message: "Invalid platform" });
+    }
+
+    const task = await Task.create(taskData);
+    res.json({ message: `✅ ${platform} task created`, task });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Server error creating task" });
+  }
+});
+
+export default router;
